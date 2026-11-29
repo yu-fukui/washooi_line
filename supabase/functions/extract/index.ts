@@ -1,6 +1,7 @@
 // 15分ごと: 会話が一段落した案件の未処理メッセージを Claude で解析し、タスクを記録する
+import { describeFailure, formatAlert, RECOVERY_TEXT } from "../_shared/alert.ts";
 import { todayJst } from "../_shared/dates.ts";
-import { type DB, db, must } from "../_shared/db.ts";
+import { type DB, db, getSetting, must } from "../_shared/db.ts";
 import { isCronRequest, json, optEnv } from "../_shared/env.ts";
 import {
   type ChatInfo,
@@ -12,6 +13,7 @@ import {
   planOps,
   type ProjectInfo,
 } from "../_shared/extraction.ts";
+import { push } from "../_shared/line.ts";
 import { isSmallTalk } from "../_shared/smalltalk.ts";
 
 const IDLE_MINUTES = Number(optEnv("EXTRACT_IDLE_MINUTES", "10"));
@@ -19,6 +21,9 @@ const MIN_PENDING = Number(optEnv("EXTRACT_MIN_PENDING", "30"));
 const MAX_PROJECTS = Number(optEnv("EXTRACT_MAX_PROJECTS", "5"));
 const MAX_MESSAGES = 200;
 const CONTEXT_MESSAGES = 10;
+const ALERT_SETTING = "extract_alert_at";
+const ALERT_AFTER_MINUTES = 60; // 一時的なエラーは、読み取り待ちがこれ以上たまってから知らせる
+const ALERT_INTERVAL_HOURS = 24; // 同じ知らせを繰り返す間隔
 
 interface MessageRow {
   id: number;
@@ -137,6 +142,37 @@ async function processProject(sb: DB, projectId: number) {
   return { projectId, messages: pending.length, ops: ops.length, skipped: onlySmallTalk };
 }
 
+/** 読み取りの失敗が続いたらメインチャットに1回知らせ、直ったら再開を知らせる（プッシュで通数を消費） */
+async function alertIfStuck(sb: DB, errors: string[], processedOk: boolean) {
+  const alertedAt = await getSetting(sb, ALERT_SETTING);
+  const mainChat = await getSetting(sb, "main_group_id");
+  if (errors.length === 0) {
+    if (alertedAt && processedOk) {
+      must(await sb.from("settings").delete().eq("key", ALERT_SETTING));
+      if (mainChat) await push(mainChat, [{ type: "text", text: RECOVERY_TEXT }]);
+    }
+    return;
+  }
+  if (!mainChat) return;
+  if (alertedAt && Date.now() - new Date(alertedAt).getTime() < ALERT_INTERVAL_HOURS * 60 * 60 * 1000) return;
+
+  const failure = describeFailure(errors[0]);
+  const { count, data } = await sb.from("messages").select("sent_at", { count: "exact" })
+    .is("processed_at", null).order("sent_at").limit(1);
+  const oldest = data?.[0]?.sent_at as string | undefined;
+  const stuckLong = !!oldest && Date.now() - new Date(oldest).getTime() > ALERT_AFTER_MINUTES * 60 * 1000;
+  if (!failure.urgent && !stuckLong) return;
+
+  await push(mainChat, [{ type: "text", text: formatAlert(failure, count ?? 0) }], crypto.randomUUID());
+  must(
+    await sb.from("settings").upsert({
+      key: ALERT_SETTING,
+      value: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }),
+  );
+}
+
 Deno.serve(async (req) => {
   if (!isCronRequest(req)) return json({ error: "unauthorized" }, 401);
   const sb = db();
@@ -150,5 +186,7 @@ Deno.serve(async (req) => {
     r.status === "fulfilled" ? r.value : { projectId: targets[i].project_id, error: String(r.reason) }
   );
   for (const r of summary) if ("error" in r) console.error("extract failed", r);
+  const errors = summary.flatMap((r) => ("error" in r && r.error ? [String(r.error)] : []));
+  await alertIfStuck(sb, errors, summary.length > 0).catch((e) => console.error("alert failed", e));
   return json({ processed: summary, remaining: Math.max(0, due.length - targets.length) });
 });

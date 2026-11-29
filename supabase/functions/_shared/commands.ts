@@ -37,6 +37,10 @@ export function parseCommand(input: string): Command | null {
   m = text.match(/^(完了|削除|戻す|登録) ((?:#?\d+[ ,、]*)+)$/);
   if (m) return { type: "status", action: STATUS_VERBS[m[1]], taskIds: ids(m[2]) };
 
+  // 「#85 #1 #29終了」「85済」のように番号のあとに完了の言葉が付く書き方
+  m = text.match(/^((?:#?\d+[ ,、]*)+) ?(?:完了|済み?|終了|終わり|おわり|done)$/i);
+  if (m) return { type: "status", action: "done", taskIds: ids(m[1]) };
+
   m = text.match(/^期限 #?(\d+) (.+)$/);
   if (m) return { type: "due", taskId: Number(m[1]), value: m[2] };
 
@@ -60,7 +64,7 @@ export const HELP_TEXT = `📖 使い方（メインチャット）
 ■ タスク
 一覧 … 全案件の未完了タスク
 一覧 案件名 … 案件で絞り込み
-完了 12 … タスク#12を完了（複数可: 完了 12 13）
+完了 12 … タスク#12を完了（複数可: 完了 12 13。「12済」「#12 #13終了」でも可）
 削除 12 … タスクを削除
 戻す 12 … 完了・削除を取り消し
 登録 15 … 候補のタスクを登録

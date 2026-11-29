@@ -10,6 +10,16 @@ Deno.test("parseCommand: タスク操作", () => {
   assertEquals(parseCommand("担当 12 @田中"), { type: "assign", taskId: 12, name: "田中" });
 });
 
+Deno.test("parseCommand: 番号のあとに完了の言葉を付けた書き方", () => {
+  const done = (taskIds: number[]) => ({ type: "status" as const, action: "done" as const, taskIds });
+  assertEquals(parseCommand("#85\n#1\n#29終了"), done([85, 1, 29]));
+  assertEquals(parseCommand("85済"), done([85]));
+  assertEquals(parseCommand("12、13 済み"), done([12, 13]));
+  assertEquals(parseCommand("#7完了"), done([7]));
+  assertEquals(parseCommand("2本済"), null);
+  assertEquals(parseCommand("10/16は電話で返信済み"), null);
+});
+
 Deno.test("parseCommand: 一覧・チャット・案件", () => {
   assertEquals(parseCommand("一覧"), { type: "list", keyword: null });
   assertEquals(parseCommand("一覧 案件A"), { type: "list", keyword: "案件A" });
