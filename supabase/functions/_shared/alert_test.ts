@@ -25,3 +25,7 @@ Deno.test("formatAlert: 理由・件数・対処を含む", () => {
   assertStringIncludes(text, "52件");
   assertStringIncludes(text, "Plans & Billing");
 });
+
+Deno.test("describeFailure: 一時的な混雑（429）はすぐには知らせない", () => {
+  assertEquals(describeFailure('Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}').urgent, false);
+});

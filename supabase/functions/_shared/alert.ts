@@ -26,7 +26,8 @@ export function describeFailure(error: string): Failure {
       urgent: true,
     };
   }
-  if (/usage limit|rate_limit/i.test(error) && /\b400\b|\b429\b/.test(error)) {
+  // 429 の rate_limit_error は一時的なものなので、ここでは扱わない
+  if (/usage limits?/i.test(error) && /\b400\b/.test(error)) {
     return {
       reason: "Claude API の利用上限に達しています",
       action: "Anthropic Console（console.anthropic.com）の「Limits」を確認してください",
