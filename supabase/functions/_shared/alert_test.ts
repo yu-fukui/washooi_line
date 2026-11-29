@@ -11,6 +11,15 @@ Deno.test("describeFailure: 残高不足とキー無効はすぐ知らせる", (
   assertEquals(describeFailure("Error: 529 overloaded_error").urgent, false);
 });
 
+Deno.test("describeFailure: Console で設定した利用上限は再開日時を日本時間で伝える", () => {
+  const f = describeFailure(
+    'Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2026-12-01 at 00:00 UTC."}}',
+  );
+  assert(f.urgent);
+  assertStringIncludes(f.reason, "12/1 9時");
+  assertStringIncludes(f.action ?? "", "Limits");
+});
+
 Deno.test("formatAlert: 理由・件数・対処を含む", () => {
   const text = formatAlert(describeFailure("credit balance is too low"), 52);
   assertStringIncludes(text, "52件");

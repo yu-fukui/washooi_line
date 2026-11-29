@@ -19,7 +19,16 @@ export interface InstructionInput {
   text: string;
 }
 
-export type InstructionAction = "complete" | "approve" | "update" | "reopen" | "delete" | "create";
+export type InstructionAction =
+  | "complete"
+  | "approve"
+  | "update"
+  | "reopen"
+  | "delete"
+  | "create"
+  | "move"
+  | "create_project"
+  | "rename_project";
 
 export interface InstructionOp {
   action: InstructionAction;
@@ -36,7 +45,17 @@ export interface Instruction {
   note: string | null;
 }
 
-const ACTIONS: InstructionAction[] = ["complete", "approve", "update", "reopen", "delete", "create"];
+const ACTIONS: InstructionAction[] = [
+  "complete",
+  "approve",
+  "update",
+  "reopen",
+  "delete",
+  "create",
+  "move",
+  "create_project",
+  "rename_project",
+];
 
 export const INSTRUCTION_SYSTEM_PROMPT =
   `あなたは制作会社のタスク管理ボットです。管理者がメインチャットに送った文章を読み、タスク一覧への操作に変換します。
@@ -48,9 +67,13 @@ export const INSTRUCTION_SYSTEM_PROMPT =
 - update: 内容（title）・担当（assignee）・期限（due）を変える
 - reopen: 完了・削除済みのタスクを未完了に戻す
 - delete: 削除する（「×」「いらない」「なし」「消して」など）
-- create: 新しいタスクを追加する（project に案件名を必ず入れる）
+- create: 新しいタスクを追加する（project に案件名を必ず入れる。案件一覧にない案件名なら先に create_project を出す）
+- move: タスクを別の案件に移す（task_id と移動先の project。移動先が案件一覧になければ自動で作られる）
+- create_project: 新しい案件を作る（project に新しい案件名）
+- rename_project: 案件名を変える（project に今の案件名、title に新しい案件名）
 
 ## ルール
+- 「#40の案件名をヤマモトに」「40はヤマモトの案件に」のようにタスクの案件を変える指示は move にする。「社内の案件名をヤマモトに変えて」のように案件そのものの名前を変える指示は rename_project にする。直前のやり取りが分からず、どちらか判断できないときは note で聞き返す
 - 番号（「1」「#1」）はタスクの task_id。番号がなければ案件名や内容からタスクを特定する。特定できないときは操作を作らず note で聞き返す
 - 「保留」「未定」「そのまま」は操作しない（note で「そのままにします」と伝える）
 - 未完了タスクが「確認待ち」「連絡待ち」「返事待ち」になったと伝えられたら、update で title の末尾に「（確認待ち）」のように付ける（すでに「待ち」を含むなら変えない）。待ちが終わったら update で外す。候補（[候補]）が「連絡待ち」なら操作しない

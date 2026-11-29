@@ -320,6 +320,17 @@ function findProject(projects: { id: number; name: string }[], name: string) {
       .sort((a, b) => b.name.length - a.name.length)[0];
 }
 
+/** 案件名で案件を探し、なければ作る。中止（非表示）にした同名の案件は表示に戻す */
+async function ensureProject(sb: DB, projects: { id: number; name: string }[], name: string) {
+  const found = projects.find((p) => p.name.normalize("NFKC") === name.normalize("NFKC"));
+  if (found) return { project: found, created: false };
+  const row = must(
+    await sb.from("projects").upsert({ name, archived: false }, { onConflict: "name" }).select("id, name").single(),
+  ) as { id: number; name: string };
+  projects.push(row);
+  return { project: row, created: true };
+}
+
 /** 普通の文章の指示を AI で読み取って実行する。指示でなければ null */
 async function handleInstruction(sb: DB, text: string, actor: string): Promise<LineMessage[] | null> {
   const { tasks, projects } = await loadInstructionTasks(sb);
@@ -341,6 +352,56 @@ async function handleInstruction(sb: DB, text: string, actor: string): Promise<L
   };
 
   for (const op of result.ops) {
+    if (op.action === "create_project") {
+      if (!op.project) continue;
+      const { project, created } = await ensureProject(sb, projects, op.project);
+      lines.push(created ? `案件「${project.name}」を作りました` : `案件「${project.name}」はすでにあります`);
+      continue;
+    }
+
+    if (op.action === "rename_project") {
+      const project = op.project ? findProject(projects, op.project) : undefined;
+      if (!project || !op.title) {
+        lines.push(`名前を変える案件が分かりませんでした（「案件名 番号 新しい名前」でも変えられます）`);
+        continue;
+      }
+      const { error } = await sb.from("projects").update({ name: op.title }).eq("id", project.id);
+      if (error) {
+        lines.push(
+          error.code === "23505"
+            ? `「${op.title}」という案件はすでにあります`
+            : `変更できませんでした: ${error.message}`,
+        );
+        continue;
+      }
+      lines.push(`案件「${project.name}」の名前を「${op.title}」にしました`);
+      project.name = op.title;
+      continue;
+    }
+
+    if (op.action === "move") {
+      const task = op.task_id !== null ? byId.get(op.task_id) : undefined;
+      if (!task || !op.project) {
+        lines.push(`#${op.task_id ?? "?"} の移動先が分かりませんでした`);
+        continue;
+      }
+      const { project, created } = await ensureProject(sb, projects, op.project);
+      if (project.id === task.projectId) {
+        lines.push(`#${task.id} はすでに「${project.name}」の案件です`);
+        continue;
+      }
+      must(
+        await sb.from("tasks").update({ project_id: project.id, updated_at: new Date().toISOString() }).eq(
+          "id",
+          task.id,
+        ),
+      );
+      must(await sb.from("events").update({ project_id: project.id }).eq("task_id", task.id));
+      await logManual(sb, task.id, project.id, "move", actor, { from: task.projectName, to: project.name });
+      lines.push(`#${task.id} ${task.title} を案件「${project.name}」に移しました${created ? "（新しく作成）" : ""}`);
+      continue;
+    }
+
     if (op.action === "create") {
       const project = op.project ? findProject(projects, op.project) : undefined;
       if (!project || !op.title) {

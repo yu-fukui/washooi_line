@@ -57,3 +57,18 @@ Deno.test("buildInstructionPrompt: 状態・案件・メッセージを含める
   assert(prompt.includes("task_id=2 [完了] "));
   assert(prompt.endsWith("1，16日で時間未定"));
 });
+
+Deno.test("parseInstruction: 案件の作成・名前変更・タスクの移動を読み取る", () => {
+  const result = parseInstruction({
+    is_instruction: true,
+    ops: [
+      { action: "create_project", task_id: null, project: "ヤマモト", title: null, assignee: null, due: null },
+      { action: "move", task_id: 40, project: "ヤマモト", title: null, assignee: null, due: null },
+      { action: "rename_project", task_id: null, project: "社内", title: "ヤマモト", assignee: null, due: null },
+    ],
+    note: null,
+  });
+  assertEquals(result.ops.map((o) => o.action), ["create_project", "move", "rename_project"]);
+  assertEquals(result.ops[1].task_id, 40);
+  assertEquals(result.ops[2].title, "ヤマモト");
+});

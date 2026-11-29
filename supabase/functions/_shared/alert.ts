@@ -13,6 +13,26 @@ export function describeFailure(error: string): Failure {
       urgent: true,
     };
   }
+  const limit = error.match(
+    /reached your specified API usage limits\. You will regain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC/i,
+  );
+  if (limit) {
+    const resume = new Date(`${limit[1]}T${limit[2]}:00Z`);
+    const jst = new Date(resume.getTime() + 9 * 60 * 60 * 1000);
+    const when = `${jst.getUTCMonth() + 1}/${jst.getUTCDate()} ${jst.getUTCHours()}時`;
+    return {
+      reason: `Claude API の利用上限額（Anthropic Console で設定した月の上限）に達しました。${when}に自動で再開します`,
+      action: "すぐ再開するには、Anthropic Console（console.anthropic.com）の「Limits」で上限額を引き上げてください",
+      urgent: true,
+    };
+  }
+  if (/usage limit|rate_limit/i.test(error) && /\b400\b|\b429\b/.test(error)) {
+    return {
+      reason: "Claude API の利用上限に達しています",
+      action: "Anthropic Console（console.anthropic.com）の「Limits」を確認してください",
+      urgent: true,
+    };
+  }
   if (/\b401\b|authentication_error|invalid x-api-key/i.test(error)) {
     return {
       reason: "Claude API のキーが使えなくなっています",
