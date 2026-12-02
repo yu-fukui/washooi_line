@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1.0.13";
-import { botCall } from "./botcall.ts";
+import { botCall, looksLikeInstruction } from "./botcall.ts";
 
 const msg = (text: string, mentionees?: { index: number; length: number; isSelf?: boolean }[]) => ({
   type: "text",
@@ -25,4 +25,29 @@ Deno.test("botCall: ボット宛てでない発言は null", () => {
   assertEquals(botCall(msg("ボットの通知見ました")), null);
   assertEquals(botCall(msg("@AI ワッショイ", [{ index: 0, length: 9, isSelf: true }])), null);
   assertEquals(botCall(undefined), null);
+});
+
+Deno.test("looksLikeInstruction: 呼びかけなしでも指示と分かる発言", () => {
+  for (
+    const t of [
+      "タスクに追加\n\n•ミーシェ提案プラン",
+      "#40 内容→ヤマモト SNS運用",
+      "12は来週に延期",
+      "40番は完了",
+      "選挙ポスターをタスクに追加して",
+    ]
+  ) {
+    assertEquals(looksLikeInstruction(t), true, t);
+  }
+  for (
+    const t of [
+      "3本目どうですか？",
+      "10/16は電話で返信済み",
+      "2つとも投げてみますね",
+      "今日15時でよかったですよね？",
+      "タスク多いですね",
+    ]
+  ) {
+    assertEquals(looksLikeInstruction(t), false, t);
+  }
 });

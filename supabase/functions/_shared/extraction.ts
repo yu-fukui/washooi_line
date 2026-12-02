@@ -100,6 +100,8 @@ export const SYSTEM_PROMPT = `あなたは制作会社の案件チャットを�
 - 未完了タスクは案件ごとに並んでいる。案件名や内容の言い回し（略称・表記ゆれ）から対応するタスクを探して update / complete する
 - create では project に作成先の案件名を案件一覧の表記のまま入れる。どの案件か分からなければ null
 - 案件一覧に説明（「：」の後）がある案件は、その説明に合う話を文脈から判断して入れる（例: 誰か個人の予定や手続きで、取引先の案件に属さないもの）
+- 横断チャットの参加者は社内の責任者どうし。「〜お願いします」「〜しておきます」「〜しないと」はタスクとして扱い、confidence は高めにする
+- 「タスクに追加」「タスクにして」のあとに箇条書きがあれば、1行ずつ create にし、confidence は 1.0 にする
 - 案件一覧がないときは project は常に null
 
 該当する操作がなければ actions は空配列にしてください。`;
@@ -238,6 +240,7 @@ export function resolveAssignee(
 
 export const THRESHOLDS = {
   autoCreate: 0.8, // これ以上は自動登録
+  hubAutoCreate: 0.65, // 横断チャット（社内の責任者どうしの会話）では低めにして、候補止まりを減らす
   candidate: 0.5, // これ以上は候補としてメインチャットで確認
   change: 0.7, // update / complete を反映する下限
 };
@@ -312,7 +315,9 @@ export function planOps(actions: ExtractedAction[], input: ExtractionInput): DbO
       ops.push({
         op: "create",
         ...(projectId !== undefined ? { project_id: projectId } : {}),
-        status: a.confidence >= THRESHOLDS.autoCreate ? "open" : "candidate",
+        status: a.confidence >= (input.projects ? THRESHOLDS.hubAutoCreate : THRESHOLDS.autoCreate)
+          ? "open"
+          : "candidate",
         title: a.title,
         assignee_id: who.id,
         assignee_name: who.name,

@@ -233,3 +233,13 @@ Deno.test("planOps: 横断チャットでは別案件のタスクにも反映し
   const normal = planOps([action({ type: "complete", task_id: 10, evidence_refs: ["m4"] })], input);
   assertEquals("project_id" in normal[0], false);
 });
+
+Deno.test("planOps: 横断チャットでは確度0.65以上を自動登録する", () => {
+  const ops = planOps([action({ type: "create", title: "サムネ提示", confidence: 0.7, evidence_refs: ["m2"] })], hub);
+  assertEquals(ops[0].op === "create" && ops[0].status, "open");
+  const normal = planOps(
+    [action({ type: "create", title: "サムネ提示", confidence: 0.7, evidence_refs: ["m2"] })],
+    input,
+  );
+  assertEquals(normal[0].op === "create" && normal[0].status, "candidate");
+});

@@ -1,4 +1,5 @@
 // メインチャット（管理用グループ / 1対1）のコマンド・普通の文章での指示・ボタン操作。応答は返信（無料）。
+import { describeFailure } from "../_shared/alert.ts";
 import { type Command, HELP_TEXT, parseCommand } from "../_shared/commands.ts";
 import { formatDue, parseDateInput, todayJst } from "../_shared/dates.ts";
 import { type DB, must } from "../_shared/db.ts";
@@ -479,6 +480,16 @@ async function handleInstruction(sb: DB, text: string, actor: string): Promise<L
   return messages;
 }
 
+/** AI が使えなかったときの返信。上限・残高不足なら、AI なしで使える書き方を案内する */
+function instructionErrorText(error: string): string {
+  const failure = describeFailure(error);
+  if (!failure.urgent) return "うまく読み取れませんでした。もう一度送るか「ヘルプ」のコマンドをお使いください。";
+  return [
+    `今は AI が使えないため、普通の文章の指示を読み取れません（${failure.reason}）。`,
+    "「85済」「完了 12」「期限 12 12/5」「担当 12 小西」などの決まった書き方なら、今も使えます。",
+  ].join("\n");
+}
+
 /** 返信する。AI の処理に時間がかかり返信トークンが切れていたらプッシュで送る（通数を消費） */
 async function replyOrPush(replyToken: string, to: string, messages: LineMessage[]) {
   try {
@@ -495,35 +506,34 @@ export async function handleMainEvent(
   event: LineEvent,
   mainChatId: string,
   opts: { instructions: boolean } = { instructions: true },
-) {
-  if (!event.replyToken) return;
+): Promise<boolean> {
+  if (!event.replyToken) return false;
   const actor = event.source.userId ?? "unknown";
 
   if (event.type === "message" && event.message?.type === "text" && event.message.text) {
     const cmd = parseCommand(event.message.text);
     if (!cmd) {
       // 指示を受け付けない場所、またはお礼・あいづちだけの発言には AI を呼ばない
-      if (!opts.instructions || isSmallTalk(event.message.text)) return;
+      if (!opts.instructions || isSmallTalk(event.message.text)) return false;
       // 決まった形のコマンドでなければ、AI で指示として読み取る（指示でなければ反応しない）
       let messages: LineMessage[] | null;
       try {
         messages = await handleInstruction(sb, event.message.text, actor);
       } catch (e) {
         console.error("instruction failed", e);
-        messages = [{
-          type: "text",
-          text: "うまく読み取れませんでした。もう一度送るか「ヘルプ」のコマンドをお使いください。",
-        }];
+        await replyOrPush(event.replyToken, mainChatId, [{ type: "text", text: instructionErrorText(String(e)) }]);
+        return false; // 読み取れなかった発言は、案件の会話として後で読み直せるように呼び出し側へ返す
       }
-      if (messages) await replyOrPush(event.replyToken, mainChatId, messages);
-      return;
+      if (!messages) return false;
+      await replyOrPush(event.replyToken, mainChatId, messages);
+      return true;
     }
     if (cmd.type === "pickProject") {
       await reply(event.replyToken, [await projectPicker(sb, 0)]);
-      return;
+      return true;
     }
     await reply(event.replyToken, textMessages(await runCommand(sb, cmd, actor)));
-    return;
+    return true;
   }
 
   if (event.type === "postback" && event.postback) {
@@ -532,29 +542,30 @@ export async function handleMainEvent(
     const taskId = Number(params.get("task"));
     if (action === "projects") {
       await reply(event.replyToken, [await projectPicker(sb, Number(params.get("page")) || 0)]);
-      return;
+      return true;
     }
     if (action === "project") {
       await reply(event.replyToken, await projectDetail(sb, Number(params.get("id"))));
-      return;
+      return true;
     }
     if (action === "help") {
       await reply(event.replyToken, [{ type: "text", text: HELP_TEXT }]);
-      return;
+      return true;
     }
     if (action === "delete") {
       const ids = (params.get("tasks") ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0);
       const text = ids.length ? await changeStatus(sb, "delete", ids, actor) : "削除するタスクがありません";
       await reply(event.replyToken, [{ type: "text", text }]);
-      return;
+      return true;
     }
     if (action === "cancel") {
       await reply(event.replyToken, [{ type: "text", text: "削除をやめました" }]);
-      return;
+      return true;
     }
     if ((action === "approve" || action === "dismiss") && Number.isInteger(taskId)) {
       const text = await changeStatus(sb, action, [taskId], actor);
       await reply(event.replyToken, [{ type: "text", text }]);
     }
   }
+  return false;
 }

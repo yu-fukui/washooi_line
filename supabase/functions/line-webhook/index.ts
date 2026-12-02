@@ -1,5 +1,5 @@
 // LINE Webhook: 案件チャットの会話を保存し、メインチャットのコマンド・ボタン操作に応答する
-import { botCall } from "../_shared/botcall.ts";
+import { botCall, looksLikeInstruction } from "../_shared/botcall.ts";
 import { parseCommand } from "../_shared/commands.ts";
 import { type DB, db, getSetting } from "../_shared/db.ts";
 import { env } from "../_shared/env.ts";
@@ -32,10 +32,16 @@ async function handleEvents(sb: DB, events: LineEvent[]) {
       } else if (chatId === notifyGroupId && isMainOperation(event)) {
         // 通知先グループ: ボタンと決まった形のコマンドはメインチャットと同じく処理する
         await handleMainEvent(sb, event, chatId, { instructions: false });
-      } else if (chatId === notifyGroupId && botCall(event.message)) {
-        // ボット宛ての発言（@メンション・「ボット、」など）は普通の文章の指示として受け付ける
-        const text = botCall(event.message)!;
-        await handleMainEvent(sb, { ...event, message: { ...event.message!, text } }, chatId);
+      } else if (
+        chatId === notifyGroupId && groupId && (botCall(event.message) || looksLikeInstruction(event.message?.text))
+      ) {
+        // ボット宛ての発言（@メンション・「ボット、」など）や、「タスクに追加」「#40 …」のような
+        // 指示と分かる発言は、その場で指示として読み取って返信する
+        const called = botCall(event.message);
+        const text = called ?? event.message!.text!;
+        const handled = await handleMainEvent(sb, { ...event, message: { ...event.message!, text } }, chatId);
+        // 指示として読めなかった発言は、取りこぼさないよう案件の会話として記録する（15分ごとの解析で読む）
+        if (!handled) await handleProjectEvent(sb, event, groupId);
       } else if (groupId) {
         // 通知先グループのそれ以外の会話は、案件チャットとして記録・解析する
         await handleProjectEvent(sb, event, groupId);
