@@ -1,6 +1,7 @@
 // LINE Webhook: 案件チャットの会話を保存し、メインチャットのコマンド・ボタン操作に応答する
 import { botCall, looksLikeInstruction } from "../_shared/botcall.ts";
 import { parseCommand } from "../_shared/commands.ts";
+import { logUserMessage } from "../_shared/conversation.ts";
 import { type DB, db, getSetting } from "../_shared/db.ts";
 import { env } from "../_shared/env.ts";
 import { type LineEvent, reply, verifySignature } from "../_shared/line.ts";
@@ -27,8 +28,30 @@ async function handleEvents(sb: DB, events: LineEvent[]) {
       const chatId = groupId ?? (event.source.type === "user" ? event.source.userId : undefined);
       if (!chatId) continue;
 
+      // ボットが返事をするチャット（メインチャット・通知先グループ）の会話は、返事のときに読めるよう記録する
+      if (
+        (chatId === mainGroupId || chatId === notifyGroupId) && event.type === "message" &&
+        event.message?.type === "text" && event.message.text
+      ) {
+        await logUserMessage(
+          sb,
+          chatId,
+          event.source.userId,
+          event.message.id,
+          event.message.text,
+          new Date(event.timestamp),
+        );
+      }
+
       if (chatId === mainGroupId) {
-        await handleMainEvent(sb, event, chatId);
+        const handled = await handleMainEvent(sb, event, chatId);
+        // メインのグループの普通の会話も、案件の会話として記録する（15分ごとの解析でタスクに反映）。
+        // コマンド・ボタン・指示として処理したものは二重に読まないよう記録しない
+        if (
+          !handled && groupId && !isMainOperation(event) && (event.type === "message" || event.type === "unsend")
+        ) {
+          await handleProjectEvent(sb, event, groupId);
+        }
       } else if (chatId === notifyGroupId && isMainOperation(event)) {
         // 通知先グループ: ボタンと決まった形のコマンドはメインチャットと同じく処理する
         await handleMainEvent(sb, event, chatId, { instructions: false });

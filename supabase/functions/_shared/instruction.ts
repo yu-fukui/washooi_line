@@ -1,5 +1,6 @@
 // メインチャットに普通の文章で送られた指示（「1は16日で時間未定、2は済」など）を AI で操作に変換する
 import Anthropic from "npm:@anthropic-ai/sdk@0.129.0";
+import type { HistoryEntry } from "./conversation.ts";
 import { isValidDate, weekdayJa } from "./dates.ts";
 import { env, optEnv } from "./env.ts";
 
@@ -16,6 +17,7 @@ export interface InstructionInput {
   today: string;
   projects: string[];
   tasks: InstructionTask[]; // 未完了・候補・最近完了したタスク
+  history?: HistoryEntry[]; // このチャットの直近の会話（古い順。ボットの返事も含む）
   text: string;
 }
 
@@ -43,6 +45,7 @@ export interface Instruction {
   is_instruction: boolean;
   ops: InstructionOp[];
   note: string | null;
+  answer: string | null; // ボットへの質問・相談への答え（AIチャットのような普通の返事）
 }
 
 const ACTIONS: InstructionAction[] = [
@@ -59,7 +62,10 @@ const ACTIONS: InstructionAction[] = [
 
 export const INSTRUCTION_SYSTEM_PROMPT =
   `あなたは制作会社のタスク管理ボットです。管理者がメインチャットに送った文章を読み、タスク一覧への操作に変換します。
+また、ボットへの質問や相談には、普通の AI チャットのように答えます。
 管理者は「1は16日で時間未定」「2済」「波多野さんの動画確認終わった」のように、短く書くことが多いです。
+「最近の会話」には、このチャットでの直前のやり取り（ボット自身の返事も含む）が古い順に入っています。
+「さっきの件」「それ」「2つ目」のような言い方は、最近の会話から何を指すかを読み取ってください。
 
 ## 操作（action）
 - complete: 完了にする（「済」「終わった」「送った」「返信済み」など）
@@ -81,12 +87,20 @@ export const INSTRUCTION_SYSTEM_PROMPT =
 - due は YYYY-MM-DD。「16日」「金曜」「来週」は今日から計算する。期限をなくすときは "none"。変えないときは null
 - title・assignee は変えないときは null
 - 挨拶やお礼などタスク操作と関係ない文章は is_instruction を false、ops を空にする
-- note は聞き返しや補足があるときだけ、短い日本語で。なければ null`;
+- note は操作についての聞き返しや補足があるときだけ、短い日本語で。なければ null
+
+## 質問・相談への答え（answer）
+- ボットに向けた質問・相談・お願い（「今週の締切は？」「小西さんの残りのタスクは？」「さっきの話をまとめて」「先方への返信文を考えて」など）には、answer に答えを書く
+- answer は、タスク一覧と最近の会話を踏まえて、聞かれたことにきちんと答える。短く切り詰めず、必要なら箇条書きや複数の段落を使ってよい。LINE で読むので Markdown の記号（#、**、表）は使わない
+- タスク一覧や最近の会話から分からないことは、推測で埋めずに「分からない」と伝える
+- タスク操作と質問が両方あれば、ops と answer の両方を出す
+- 人どうしの会話でボットに向けたものでない発言（相手への連絡、相づち、報告だけなど）には answer を出さない（null）
+- 答える必要がなければ answer は null`;
 
 export const INSTRUCTION_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["is_instruction", "ops", "note"],
+  required: ["is_instruction", "ops", "note", "answer"],
   properties: {
     is_instruction: { type: "boolean" },
     ops: {
@@ -106,6 +120,7 @@ export const INSTRUCTION_SCHEMA = {
       },
     },
     note: { type: ["string", "null"] },
+    answer: { type: ["string", "null"] },
   },
 } as const;
 
@@ -128,8 +143,20 @@ export function buildInstructionPrompt(input: InstructionInput): string {
       } / 期限: ${t.due ?? "未定"}`,
     );
   }
+  if (input.history && input.history.length > 0) {
+    lines.push("", "## 最近の会話（古い順）");
+    for (const h of input.history) {
+      lines.push(`- ${formatTime(h.sentAt)} ${h.name}: ${h.text.replace(/\n/g, " / ")}`);
+    }
+  }
   lines.push("", "## 管理者からのメッセージ", input.text);
   return lines.join("\n");
+}
+
+/** 会話の時刻を日本時間の「12/17 9:05」の形にする */
+function formatTime(iso: string): string {
+  const d = new Date(new Date(iso).getTime() + 9 * 60 * 60 * 1000);
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${d.getUTCHours()}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
 }
 
 /** AIの出力を検証する。形式が崩れた操作は捨てる */
@@ -150,7 +177,12 @@ export function parseInstruction(raw: unknown): Instruction {
       due: due === "none" || (due && isValidDate(due)) ? due : null,
     });
   }
-  return { is_instruction: r?.is_instruction === true || ops.length > 0, ops, note: str(r?.note) };
+  return {
+    is_instruction: r?.is_instruction === true || ops.length > 0,
+    ops,
+    note: str(r?.note),
+    answer: str(r?.answer),
+  };
 }
 
 let client: Anthropic | null = null;
@@ -160,7 +192,7 @@ export async function interpretWithClaude(input: InstructionInput): Promise<Inst
   // 返信は受信から短時間で返す必要があるため、速いモデル・低い effort を既定にする
   const response = await client.beta.messages.create({
     model: optEnv("CLAUDE_INSTRUCTION_MODEL", "claude-haiku-5-5"),
-    max_tokens: 4000,
+    max_tokens: 8000,
     system: INSTRUCTION_SYSTEM_PROMPT,
     output_config: {
       effort: optEnv("CLAUDE_INSTRUCTION_EFFORT", "low") as "low" | "medium" | "high",

@@ -72,3 +72,27 @@ Deno.test("parseInstruction: 案件の作成・名前変更・タスクの移動
   assertEquals(result.ops[1].task_id, 40);
   assertEquals(result.ops[2].title, "ヤマモト");
 });
+
+Deno.test("parseInstruction: 質問への答えは指示でなくても受け取る", () => {
+  const result = parseInstruction({ is_instruction: false, ops: [], note: null, answer: "今週の締切は2件です。" });
+  assert(!result.is_instruction);
+  assertEquals(result.answer, "今週の締切は2件です。");
+  assertEquals(parseInstruction({ is_instruction: false, ops: [], note: null, answer: " " }).answer, null);
+});
+
+Deno.test("buildInstructionPrompt: 最近の会話を古い順に含める", () => {
+  const prompt = buildInstructionPrompt({
+    today: "2026-12-17",
+    projects: [],
+    tasks: [],
+    history: [
+      { speaker: "user", name: "小西", text: "ミーシェの撮影、\n来週にずれそう", sentAt: "2026-12-17T00:05:00Z" },
+      { speaker: "bot", name: "ボット", text: "了解しました", sentAt: "2026-12-17T00:06:00Z" },
+    ],
+    text: "さっきの件、タスクにしておいて",
+  });
+  assert(prompt.includes("## 最近の会話（古い順）"));
+  assert(prompt.includes("- 12/17 9:05 小西: ミーシェの撮影、 / 来週にずれそう"));
+  assert(prompt.indexOf("小西:") < prompt.indexOf("ボット:"));
+  assert(prompt.endsWith("さっきの件、タスクにしておいて"));
+});
