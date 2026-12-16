@@ -15,6 +15,7 @@ import { type InstructionOp, type InstructionTask, interpretWithClaude } from ".
 import { type LineEvent, type LineMessage, push, reply, textMessages } from "../_shared/line.ts";
 import { loadChats, loadOpenTasks, loadTasksByIds } from "../_shared/queries.ts";
 import { isSmallTalk } from "../_shared/smalltalk.ts";
+import { loadHistory, logBotMessages } from "../_shared/conversation.ts";
 
 type Status = "candidate" | "open" | "done" | "dismissed";
 
@@ -332,16 +333,32 @@ async function ensureProject(sb: DB, projects: { id: number; name: string }[], n
   return { project: row, created: true };
 }
 
-/** 普通の文章の指示を AI で読み取って実行する。指示でなければ null */
-async function handleInstruction(sb: DB, text: string, actor: string): Promise<LineMessage[] | null> {
-  const { tasks, projects } = await loadInstructionTasks(sb);
+/**
+ * 普通の文章の指示を AI で読み取って実行する。ボットへの質問には答える。
+ * このチャットの直近の会話も AI に読ませる。指示でも質問でもなければ null
+ */
+async function handleInstruction(
+  sb: DB,
+  text: string,
+  actor: string,
+  chatId: string,
+  messageId?: string,
+): Promise<LineMessage[] | null> {
+  const [{ tasks, projects }, history] = await Promise.all([
+    loadInstructionTasks(sb),
+    loadHistory(sb, chatId, messageId).catch((e) => {
+      console.warn("history load failed", e);
+      return [];
+    }),
+  ]);
   const result = await interpretWithClaude({
     today: todayJst(),
     projects: projects.map((p) => p.name),
     tasks,
+    history,
     text,
   });
-  if (!result.is_instruction) return null;
+  if (!result.is_instruction && !result.answer) return null;
 
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const lines: string[] = [];
@@ -459,9 +476,13 @@ async function handleInstruction(sb: DB, text: string, actor: string): Promise<L
     lines.push(`次のタスクを削除しますか？\n${list}`);
   }
   if (result.note) lines.push(result.note);
-  if (lines.length === 0) lines.push("変更はありませんでした");
+  if (lines.length === 0 && !result.answer) lines.push("変更はありませんでした");
   if (toDelete.length === 0 && result.ops.length > 0) {
     lines.push("\n※ 違っていたら「戻す 番号」「期限 番号 日付」などで直せます");
+  }
+  if (result.answer) {
+    if (lines.length > 0) lines.push("");
+    lines.push(result.answer);
   }
 
   const messages = textMessages(lines.join("\n"), 4);
@@ -491,7 +512,7 @@ function instructionErrorText(error: string): string {
 }
 
 /** 返信する。AI の処理に時間がかかり返信トークンが切れていたらプッシュで送る（通数を消費） */
-async function replyOrPush(replyToken: string, to: string, messages: LineMessage[]) {
+async function replyOrPush(sb: DB, replyToken: string, to: string, messages: LineMessage[]) {
   try {
     await reply(replyToken, messages);
   } catch (e) {
@@ -499,6 +520,7 @@ async function replyOrPush(replyToken: string, to: string, messages: LineMessage
     console.warn("reply token expired; falling back to push");
     await push(to, messages, crypto.randomUUID());
   }
+  await logBotMessages(sb, to, messages);
 }
 
 export async function handleMainEvent(
@@ -508,7 +530,13 @@ export async function handleMainEvent(
   opts: { instructions: boolean } = { instructions: true },
 ): Promise<boolean> {
   if (!event.replyToken) return false;
+  const replyToken = event.replyToken;
   const actor = event.source.userId ?? "unknown";
+  // 返信（無料）して、次の返事で読めるように会話の記録にも残す
+  const send = async (messages: LineMessage[]) => {
+    await reply(replyToken, messages);
+    await logBotMessages(sb, mainChatId, messages);
+  };
 
   if (event.type === "message" && event.message?.type === "text" && event.message.text) {
     const cmd = parseCommand(event.message.text);
@@ -518,21 +546,21 @@ export async function handleMainEvent(
       // 決まった形のコマンドでなければ、AI で指示として読み取る（指示でなければ反応しない）
       let messages: LineMessage[] | null;
       try {
-        messages = await handleInstruction(sb, event.message.text, actor);
+        messages = await handleInstruction(sb, event.message.text, actor, mainChatId, event.message.id);
       } catch (e) {
         console.error("instruction failed", e);
-        await replyOrPush(event.replyToken, mainChatId, [{ type: "text", text: instructionErrorText(String(e)) }]);
+        await replyOrPush(sb, replyToken, mainChatId, [{ type: "text", text: instructionErrorText(String(e)) }]);
         return false; // 読み取れなかった発言は、案件の会話として後で読み直せるように呼び出し側へ返す
       }
       if (!messages) return false;
-      await replyOrPush(event.replyToken, mainChatId, messages);
+      await replyOrPush(sb, replyToken, mainChatId, messages);
       return true;
     }
     if (cmd.type === "pickProject") {
-      await reply(event.replyToken, [await projectPicker(sb, 0)]);
+      await send([await projectPicker(sb, 0)]);
       return true;
     }
-    await reply(event.replyToken, textMessages(await runCommand(sb, cmd, actor)));
+    await send(textMessages(await runCommand(sb, cmd, actor)));
     return true;
   }
 
@@ -541,30 +569,30 @@ export async function handleMainEvent(
     const action = params.get("action");
     const taskId = Number(params.get("task"));
     if (action === "projects") {
-      await reply(event.replyToken, [await projectPicker(sb, Number(params.get("page")) || 0)]);
+      await send([await projectPicker(sb, Number(params.get("page")) || 0)]);
       return true;
     }
     if (action === "project") {
-      await reply(event.replyToken, await projectDetail(sb, Number(params.get("id"))));
+      await send(await projectDetail(sb, Number(params.get("id"))));
       return true;
     }
     if (action === "help") {
-      await reply(event.replyToken, [{ type: "text", text: HELP_TEXT }]);
+      await send([{ type: "text", text: HELP_TEXT }]);
       return true;
     }
     if (action === "delete") {
       const ids = (params.get("tasks") ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0);
       const text = ids.length ? await changeStatus(sb, "delete", ids, actor) : "削除するタスクがありません";
-      await reply(event.replyToken, [{ type: "text", text }]);
+      await send([{ type: "text", text }]);
       return true;
     }
     if (action === "cancel") {
-      await reply(event.replyToken, [{ type: "text", text: "削除をやめました" }]);
+      await send([{ type: "text", text: "削除をやめました" }]);
       return true;
     }
     if ((action === "approve" || action === "dismiss") && Number.isInteger(taskId)) {
       const text = await changeStatus(sb, action, [taskId], actor);
-      await reply(event.replyToken, [{ type: "text", text }]);
+      await send([{ type: "text", text }]);
     }
   }
   return false;
