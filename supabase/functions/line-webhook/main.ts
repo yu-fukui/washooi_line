@@ -391,7 +391,7 @@ async function archiveProject(sb: DB, project: Project, actor: string): Promise<
       done: false,
       text: `「${project.name}」には未完了のタスクが${open.length}件あるので、まだなくしていません\n${
         open.map((t) => `#${t.id} ${t.title}`).join("\n")
-      }\n先に「${open[0].id}はヤマモトの案件に」のように移すか、完了にしてください`,
+      }\n先に「${open[0].id}は○○の案件に」のように別の案件へ移すか、完了にしてください`,
     };
   }
   must(await sb.from("projects").update({ archived: true }).eq("id", project.id));
