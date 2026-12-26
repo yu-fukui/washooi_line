@@ -102,3 +102,25 @@ Deno.test("buildInstructionPrompt: ボット宛ての発言だけに「ボット
   assert(buildInstructionPrompt({ ...base, addressed: true }).includes("## 管理者からのメッセージ（ボット宛て）"));
   assert(!buildInstructionPrompt(base).includes("ボット宛て"));
 });
+
+Deno.test("buildInstructionPrompt: なくした案件は案件一覧と分けて渡す", () => {
+  const base = { today: "2026-12-26", projects: ["ヤマモト"], tasks: [], text: "小西の案件を戻して" };
+  const prompt = buildInstructionPrompt({ ...base, archivedProjects: ["小西"] });
+  assert(prompt.includes("## 案件\nヤマモト\n"));
+  assert(prompt.includes("## なくした案件\n小西"));
+  assert(!buildInstructionPrompt({ ...base, archivedProjects: [] }).includes("なくした案件"));
+});
+
+Deno.test("parseInstruction: 案件をなくす・戻すを読み取る", () => {
+  const op = { task_id: null, title: null, assignee: null, due: null };
+  const result = parseInstruction({
+    is_instruction: true,
+    ops: [{ ...op, action: "archive_project", project: "小西" }, { ...op, action: "restore_project", project: "小西" }],
+    note: null,
+    answer: null,
+  });
+  assertEquals(result.ops.map((o) => [o.action, o.project]), [["archive_project", "小西"], [
+    "restore_project",
+    "小西",
+  ]]);
+});

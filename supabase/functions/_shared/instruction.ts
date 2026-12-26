@@ -16,6 +16,7 @@ export interface InstructionTask {
 export interface InstructionInput {
   today: string;
   projects: string[];
+  archivedProjects?: string[]; // なくした（非表示にした）案件
   tasks: InstructionTask[]; // 未完了・候補・最近完了したタスク
   history?: HistoryEntry[]; // このチャットの直近の会話（古い順。ボットの返事も含む）
   addressed?: boolean; // 「ボット、」や@メンションなど、ボットに向けた発言だと分かっている
@@ -31,7 +32,9 @@ export type InstructionAction =
   | "create"
   | "move"
   | "create_project"
-  | "rename_project";
+  | "rename_project"
+  | "archive_project"
+  | "restore_project";
 
 export interface InstructionOp {
   action: InstructionAction;
@@ -59,6 +62,8 @@ const ACTIONS: InstructionAction[] = [
   "move",
   "create_project",
   "rename_project",
+  "archive_project",
+  "restore_project",
 ];
 
 export const INSTRUCTION_SYSTEM_PROMPT =
@@ -78,9 +83,14 @@ export const INSTRUCTION_SYSTEM_PROMPT =
 - move: タスクを別の案件に移す（task_id と移動先の project。移動先が案件一覧になければ自動で作られる）
 - create_project: 新しい案件を作る（project に新しい案件名）
 - rename_project: 案件名を変える（project に今の案件名、title に新しい案件名）
+- archive_project: 案件をなくす（project に案件名。「小西という案件はやめて」「エースの案件はもういらない」「案件から外して」など）
+- restore_project: なくした案件を元に戻す（project に「なくした案件」の中の案件名）
 
 ## ルール
-- 「#40の案件名をヤマモトに」「40はヤマモトの案件に」のようにタスクの案件を変える指示は move にする。「社内の案件名をヤマモトに変えて」のように案件そのものの名前を変える指示は rename_project にする。直前のやり取りが分からず、どちらか判断できないときは note で聞き返す
+- 「#40の案件名をヤマモトに」「40はヤマモトの案件に」のようにタスクの案件を変える指示は move にする。「エースの案件名をヤマモトに変えて」のように案件そのものの名前を変える指示は rename_project にする。直前のやり取りが分からず、どちらか判断できないときは note で聞き返す
+- 「小西のタスクは全部ヤマモトに移して」のように案件のタスクをまとめて移す指示は、その案件の未完了タスク（[候補]も含む）を1件ずつ move にする。「小西はやめて、中身はヤマモトに入れて」のように案件をなくす指示も一緒なら、move を先に、archive_project を最後に出す
+- 案件をなくす指示（archive_project）と、タスクを消す指示（delete）を取り違えない。案件をなくす指示だけのときは、タスクの操作は作らない
+- 「なくした案件」にある名前を、move・create・create_project の案件名に使わない。その案件を戻すとはっきり言われたときだけ restore_project にする
 - 番号（「1」「#1」）はタスクの task_id。番号がなければ案件名や内容からタスクを特定する。特定できないときは操作を作らず note で聞き返す
 - 「保留」「未定」「そのまま」は操作しない（note で「そのままにします」と伝える）
 - 未完了タスクが「確認待ち」「連絡待ち」「返事待ち」になったと伝えられたら、update で title の末尾に「（確認待ち）」のように付ける（すでに「待ち」を含むなら変えない）。待ちが終わったら update で外す。候補（[候補]）が「連絡待ち」なら操作しない
@@ -136,6 +146,7 @@ const STATUS_LABEL: Record<InstructionTask["status"], string> = {
 export function buildInstructionPrompt(input: InstructionInput): string {
   const lines = [`今日: ${input.today}(${weekdayJa(input.today)})`, "", "## 案件"];
   lines.push(input.projects.length ? input.projects.join(" / ") : "(なし)");
+  if (input.archivedProjects?.length) lines.push("", "## なくした案件", input.archivedProjects.join(" / "));
   lines.push("", "## タスク");
   if (input.tasks.length === 0) lines.push("(なし)");
   for (const t of input.tasks) {

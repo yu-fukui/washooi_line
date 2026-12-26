@@ -2,7 +2,7 @@
 import { describeFailure } from "../_shared/alert.ts";
 import { type Command, HELP_TEXT, parseCommand } from "../_shared/commands.ts";
 import { formatDue, parseDateInput, todayJst } from "../_shared/dates.ts";
-import { type DB, must } from "../_shared/db.ts";
+import { type DB, getSetting, must } from "../_shared/db.ts";
 import { resolveAssignee } from "../_shared/extraction.ts";
 import {
   formatChatList,
@@ -16,6 +16,11 @@ import { type LineEvent, type LineMessage, push, reply, textMessages } from "../
 import { loadChats, loadOpenTasks, loadTasksByIds } from "../_shared/queries.ts";
 import { isSmallTalk } from "../_shared/smalltalk.ts";
 import { loadHistory, logBotMessages } from "../_shared/conversation.ts";
+
+interface Project {
+  id: number;
+  name: string;
+}
 
 type Status = "candidate" | "open" | "done" | "dismissed";
 
@@ -185,7 +190,11 @@ async function runCommand(sb: DB, cmd: Command, actor: string): Promise<string> 
       return formatChatList(await loadChats(sb, { activeOnly: true }));
 
     case "projects": {
-      const projects = must(await sb.from("projects").select("id, name").order("id")) as { id: number; name: string }[];
+      const all = must(await sb.from("projects").select("id, name, archived").order("id")) as (Project & {
+        archived: boolean;
+      })[];
+      const projects = all.filter((p) => !p.archived);
+      const archived = all.filter((p) => p.archived).map((p) => p.name);
       const chats = await loadChats(sb, { activeOnly: true });
       if (projects.length === 0) return "案件はまだありません。";
       const lines = projects.map((p) => {
@@ -193,6 +202,7 @@ async function runCommand(sb: DB, cmd: Command, actor: string): Promise<string> 
           .map((c) => `#${c.id}${c.kind === "client" ? "(クライアント)" : "(制作)"}`);
         return `案件#${p.id} ${p.name}\n　チャット: ${list.join(" ") || "なし"}`;
       });
+      if (archived.length) lines.push(`\nなくした案件: ${archived.join(" / ")}`);
       return `🗂 案件一覧\n${lines.join("\n")}`;
     }
 
@@ -300,8 +310,10 @@ async function loadInstructionTasks(sb: DB) {
     await sb.from("tasks").select(columns).in("status", ["done", "dismissed"]).gte("updated_at", since)
       .order("id").limit(100),
   ) as Row[];
-  const projects = must(await sb.from("projects").select("id, name").order("name")) as { id: number; name: string }[];
-  const names = new Map(projects.map((p) => [p.id, p.name]));
+  const all = must(await sb.from("projects").select("id, name, archived").order("name")) as (Project & {
+    archived: boolean;
+  })[];
+  const names = new Map(all.map((p) => [p.id, p.name]));
   const tasks = [...active, ...recent].map((r) => ({
     id: r.id,
     projectId: r.project_id,
@@ -311,26 +323,86 @@ async function loadInstructionTasks(sb: DB) {
     assignee: r.assignee_name,
     due: r.due_date,
   }));
-  return { tasks, projects };
+  const current: Project[] = all.filter((p) => !p.archived);
+  const archived: Project[] = all.filter((p) => p.archived);
+  return { tasks, projects: current, archived };
 }
 
-function findProject(projects: { id: number; name: string }[], name: string) {
-  const norm = (s: string) => s.normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+const normProject = (s: string) => s.normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+
+/** 名前がそのまま一致する案件 */
+const sameProject = (projects: Project[], name: string) =>
+  projects.find((p) => normProject(p.name) === normProject(name));
+
+function findProject(projects: Project[], name: string) {
+  const norm = normProject;
   const target = norm(name);
   return projects.find((p) => norm(p.name) === target) ??
     projects.filter((p) => norm(p.name).includes(target) || target.includes(norm(p.name)))
       .sort((a, b) => b.name.length - a.name.length)[0];
 }
 
-/** 案件名で案件を探し、なければ作る。中止（非表示）にした同名の案件は表示に戻す */
-async function ensureProject(sb: DB, projects: { id: number; name: string }[], name: string) {
-  const found = projects.find((p) => p.name.normalize("NFKC") === name.normalize("NFKC"));
+/** 案件名で案件を探し、なければ作る。なくした同名の案件は勝手に戻さず null を返す */
+async function ensureProject(sb: DB, projects: Project[], archived: Project[], name: string) {
+  const found = sameProject(projects, name);
   if (found) return { project: found, created: false };
+  if (sameProject(archived, name)) return null;
   const row = must(
-    await sb.from("projects").upsert({ name, archived: false }, { onConflict: "name" }).select("id, name").single(),
+    await sb.from("projects").insert({ name }).select("id, name").single(),
   ) as { id: number; name: string };
   projects.push(row);
   return { project: row, created: true };
+}
+
+const archivedText = (name: string) =>
+  `「${name}」はなくした案件です（使うときは「${name}の案件を戻して」と送ってください）`;
+
+/** 案件そのものへの操作を記録する（通知済み扱い） */
+async function logProject(sb: DB, projectId: number, kind: string, actor: string, detail: unknown) {
+  must(
+    await sb.from("events").insert({
+      project_id: projectId,
+      kind: `manual_${kind}`,
+      actor,
+      detail,
+      notified_at: new Date().toISOString(),
+    }),
+  );
+}
+
+/** 案件をなくす（非表示にする。あとで戻せる）。未完了のタスクが残っている間や、行き先不明の話の置き場はなくさない */
+async function archiveProject(sb: DB, project: Project, actor: string): Promise<{ done: boolean; text: string }> {
+  const chats = must(
+    await sb.from("chats").select("name, line_group_id, active").eq("project_id", project.id),
+  ) as { name: string | null; line_group_id: string; active: boolean }[];
+  const hubs = [await getSetting(sb, "notify_group_id"), await getSetting(sb, "main_group_id")];
+  if (chats.some((c) => hubs.includes(c.line_group_id))) {
+    return {
+      done: false,
+      text: `「${project.name}」は、どの案件か分からない話を入れる場所なので、なくせません（名前は変えられます）`,
+    };
+  }
+  const open = must(
+    await sb.from("tasks").select("id, title").eq("project_id", project.id).in("status", ["open", "candidate"])
+      .order("id"),
+  ) as { id: number; title: string }[];
+  if (open.length > 0) {
+    return {
+      done: false,
+      text: `「${project.name}」には未完了のタスクが${open.length}件あるので、まだなくしていません\n${
+        open.map((t) => `#${t.id} ${t.title}`).join("\n")
+      }\n先に「${open[0].id}はヤマモトの案件に」のように移すか、完了にしてください`,
+    };
+  }
+  must(await sb.from("projects").update({ archived: true }).eq("id", project.id));
+  await logProject(sb, project.id, "archive_project", actor, { name: project.name });
+  const linked = chats.filter((c) => c.active);
+  return {
+    done: true,
+    text: `案件「${project.name}」をなくしました（「${project.name}の案件を戻して」で戻せます）${
+      linked.length ? "\nつながっているLINEグループで新しい話が出ると、そのタスクはこの案件に入ります" : ""
+    }`,
+  };
 }
 
 /**
@@ -345,7 +417,7 @@ async function handleInstruction(
   messageId: string | undefined,
   addressed: boolean,
 ): Promise<LineMessage[] | null> {
-  const [{ tasks, projects }, history] = await Promise.all([
+  const [{ tasks, projects, archived }, history] = await Promise.all([
     loadInstructionTasks(sb),
     loadHistory(sb, chatId, messageId).catch((e) => {
       console.warn("history load failed", e);
@@ -355,6 +427,7 @@ async function handleInstruction(
   const result = await interpretWithClaude({
     today: todayJst(),
     projects: projects.map((p) => p.name),
+    archivedProjects: archived.map((p) => p.name),
     tasks,
     history,
     addressed,
@@ -374,8 +447,44 @@ async function handleInstruction(
   for (const op of result.ops) {
     if (op.action === "create_project") {
       if (!op.project) continue;
-      const { project, created } = await ensureProject(sb, projects, op.project);
+      const ensured = await ensureProject(sb, projects, archived, op.project);
+      if (!ensured) {
+        lines.push(archivedText(op.project));
+        continue;
+      }
+      const { project, created } = ensured;
       lines.push(created ? `案件「${project.name}」を作りました` : `案件「${project.name}」はすでにあります`);
+      continue;
+    }
+
+    if (op.action === "archive_project") {
+      const project = op.project ? sameProject(projects, op.project) ?? findProject(projects, op.project) : undefined;
+      if (!project) {
+        const gone = op.project ? sameProject(archived, op.project) : undefined;
+        lines.push(gone ? `案件「${gone.name}」はすでになくしてあります` : "なくす案件が分かりませんでした");
+        continue;
+      }
+      const { done, text } = await archiveProject(sb, project, actor);
+      lines.push(text);
+      if (done) {
+        projects.splice(projects.indexOf(project), 1);
+        archived.push(project);
+      }
+      continue;
+    }
+
+    if (op.action === "restore_project") {
+      const project = op.project ? sameProject(archived, op.project) ?? findProject(archived, op.project) : undefined;
+      if (!project) {
+        const active = op.project ? sameProject(projects, op.project) : undefined;
+        lines.push(active ? `案件「${active.name}」は今も使っています` : "戻す案件が分かりませんでした");
+        continue;
+      }
+      must(await sb.from("projects").update({ archived: false }).eq("id", project.id));
+      await logProject(sb, project.id, "restore_project", actor, { name: project.name });
+      archived.splice(archived.indexOf(project), 1);
+      projects.push(project);
+      lines.push(`案件「${project.name}」を戻しました`);
       continue;
     }
 
@@ -405,7 +514,12 @@ async function handleInstruction(
         lines.push(`#${op.task_id ?? "?"} の移動先が分かりませんでした`);
         continue;
       }
-      const { project, created } = await ensureProject(sb, projects, op.project);
+      const ensured = await ensureProject(sb, projects, archived, op.project);
+      if (!ensured) {
+        lines.push(`#${task.id} は移していません。${archivedText(op.project)}`);
+        continue;
+      }
+      const { project, created } = ensured;
       if (project.id === task.projectId) {
         lines.push(`#${task.id} はすでに「${project.name}」の案件です`);
         continue;
@@ -423,6 +537,10 @@ async function handleInstruction(
     }
 
     if (op.action === "create") {
+      if (op.project && sameProject(archived, op.project)) {
+        lines.push(`「${op.title ?? ""}」は追加していません。${archivedText(op.project)}`);
+        continue;
+      }
       const project = op.project ? findProject(projects, op.project) : undefined;
       if (!project || !op.title) {
         lines.push(`「${op.title ?? ""}」を追加する案件が分かりませんでした（案件名を添えてください）`);
@@ -479,7 +597,7 @@ async function handleInstruction(
   }
   if (result.note) lines.push(result.note);
   if (lines.length === 0 && !result.answer) lines.push("変更はありませんでした");
-  if (toDelete.length === 0 && result.ops.length > 0) {
+  if (toDelete.length === 0 && result.ops.some((op) => !op.action.endsWith("_project"))) {
     lines.push("\n※ 違っていたら「戻す 番号」「期限 番号 日付」などで直せます");
   }
   if (result.answer) {
