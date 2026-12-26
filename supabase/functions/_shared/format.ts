@@ -165,7 +165,7 @@ export function buildCandidateFlex(tasks: TaskView[]): LineMessage | null {
   };
 }
 
-function sortByDue(a: TaskView, b: TaskView): number {
+export function compareDue(a: TaskView, b: TaskView): number {
   if (a.due_date === b.due_date) return a.id - b.id;
   if (!a.due_date) return 1;
   if (!b.due_date) return -1;
@@ -226,7 +226,7 @@ export function formatTaskList(tasks: TaskView[], today: string, title = "📋 �
   const sections = [`${title}（${open.length}件）`];
   const order = projectOrder(open);
   for (const [project, list] of [...byProject].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b))) {
-    const lines = list.sort(sortByDue).map((t) => {
+    const lines = list.sort(compareDue).map((t) => {
       const prefix = t.status === "candidate" ? "❓候補 " : "";
       return `${prefix}${taskLine(t)}${dueMark(t.due_date, today)}`;
     });
@@ -237,7 +237,7 @@ export function formatTaskList(tasks: TaskView[], today: string, title = "📋 �
 
 /** 朝のサマリー。未完了タスクがなければ null */
 export function formatSummary(tasks: TaskView[], today: string): string | null {
-  const open = tasks.filter((t) => t.status === "open").sort(sortByDue);
+  const open = tasks.filter((t) => t.status === "open").sort(compareDue);
   if (open.length === 0) return null;
   const weekEnd = addDays(today, 7);
   const overdue = open.filter((t) => t.due_date && t.due_date < today);
@@ -303,7 +303,7 @@ export function buildSummaryCarousel(tasks: TaskView[], today: string): LineMess
   }
   const names = projectOrder(open).slice(0, MAX_SUMMARY_BUBBLES);
   const bubbles = names.map((name) => {
-    const list = byProject.get(name)!.sort(sortByDue);
+    const list = byProject.get(name)!.sort(compareDue);
     const rows = list.slice(0, MAX_TASKS_PER_BUBBLE).map((t) => {
       const mark = dueMark(t.due_date, today);
       const waiting = isWaiting(t);
@@ -411,7 +411,7 @@ export function formatProjectDetail(
       ? `💬 チャット\n${chats.map((c) => `・#${c.id} ${chatName(c)}（${KIND_LABEL[c.kind]}）`).join("\n")}`
       : "💬 チャット：なし（会話履歴の取り込みのみ）",
   );
-  const open = openTasks.filter((t) => t.status === "open" || t.status === "candidate").sort(sortByDue);
+  const open = openTasks.filter((t) => t.status === "open" || t.status === "candidate").sort(compareDue);
   if (open.length === 0) {
     sections.push("📋 未完了のタスクはありません 🎉");
   } else {

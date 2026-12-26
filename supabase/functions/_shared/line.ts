@@ -19,7 +19,7 @@ export interface LineEvent {
     // isSelf はボット自身へのメンション
     mention?: { mentionees: { index: number; length: number; isSelf?: boolean }[] };
   };
-  postback?: { data: string };
+  postback?: { data: string; params?: { date?: string } }; // params は日付を選ぶボタンの結果（YYYY-MM-DD）
   unsend?: { messageId: string };
 }
 

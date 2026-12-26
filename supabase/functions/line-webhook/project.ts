@@ -2,6 +2,7 @@
 import { type DB, getSetting, must } from "../_shared/db.ts";
 import { HELP_TEXT } from "../_shared/commands.ts";
 import { getGroupMemberName, getGroupName, type LineEvent, linkRichMenu, reply } from "../_shared/line.ts";
+import { withButtons } from "../_shared/quickreply.ts";
 
 const MEMBER_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -75,13 +76,16 @@ export async function handleRegisterMain(sb: DB, event: LineEvent, groupId: stri
     await linkRichMenu(groupId, richMenuId).catch((e) => console.warn("rich menu link failed", e));
   }
   if (event.replyToken) {
-    await reply(event.replyToken, [
-      {
-        type: "text",
-        text: "✅ このトークをメインチャットに登録しました。\n案件チャットのタスクを毎朝6時にここへ通知します。",
-      },
-      { type: "text", text: HELP_TEXT },
-    ]);
+    await reply(
+      event.replyToken,
+      withButtons([
+        {
+          type: "text",
+          text: "✅ このトークをメインチャットに登録しました。\n案件チャットのタスクを毎朝6時にここへ通知します。",
+        },
+        { type: "text", text: HELP_TEXT },
+      ]),
+    );
   }
 }
 
@@ -99,11 +103,14 @@ export async function handleRegisterNotify(sb: DB, event: LineEvent, groupId: st
   }
   must(await sb.rpc("set_notify_group", { p_group_id: groupId }));
   if (event.replyToken) {
-    await reply(event.replyToken, [{
-      type: "text",
-      text:
-        "✅ このグループを通知先に登録しました。\n案件チャットのタスクを毎朝6時にここへ通知します。\n候補カードの[登録][無視]ボタンや「完了 12」などのコマンドもここで使えます。",
-    }]);
+    await reply(
+      event.replyToken,
+      withButtons([{
+        type: "text",
+        text:
+          "✅ このグループを通知先に登録しました。\n案件チャットのタスクを毎朝6時にここへ通知します。\n候補カードの[登録][無視]ボタンや「完了 12」などのコマンドもここで使えます。",
+      }]),
+    );
   }
 }
 

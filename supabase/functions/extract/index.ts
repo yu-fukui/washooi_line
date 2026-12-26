@@ -72,11 +72,11 @@ async function processProject(sb: DB, projectId: number) {
   const members: MemberInfo[] = memberRows.map((m) => ({ id: m.line_user_id, name: m.display_name }));
   const nameOf = new Map(members.map((m) => [m.id, m.name]));
 
-  // 通知先グループは全案件の話をする横断チャットなので、全案件の未完了タスクを見せる
-  const notifyGroup = must(
-    await sb.from("settings").select("value").eq("key", "notify_group_id").maybeSingle(),
-  ) as { value: string } | null;
-  const isHub = !!notifyGroup && chats.some((c) => c.line_group_id === notifyGroup.value);
+  // 通知先グループ・メインのグループは全案件の話をする横断チャットなので、全案件の未完了タスクを見せる
+  const hubGroups = must(
+    await sb.from("settings").select("value").in("key", ["notify_group_id", "main_group_id"]),
+  ) as { value: string }[];
+  const isHub = chats.some((c) => hubGroups.some((g) => g.value === c.line_group_id));
   const projects = isHub
     ? must(await sb.from("projects").select("id, name, description").eq("archived", false).order("id")) as ProjectInfo[]
     : undefined;
