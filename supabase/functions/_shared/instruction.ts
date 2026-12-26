@@ -18,6 +18,7 @@ export interface InstructionInput {
   projects: string[];
   tasks: InstructionTask[]; // 未完了・候補・最近完了したタスク
   history?: HistoryEntry[]; // このチャットの直近の会話（古い順。ボットの返事も含む）
+  addressed?: boolean; // 「ボット、」や@メンションなど、ボットに向けた発言だと分かっている
   text: string;
 }
 
@@ -94,7 +95,8 @@ export const INSTRUCTION_SYSTEM_PROMPT =
 - answer は、タスク一覧と最近の会話を踏まえて、聞かれたことにきちんと答える。短く切り詰めず、必要なら箇条書きや複数の段落を使ってよい。LINE で読むので Markdown の記号（#、**、表）は使わない
 - タスク一覧や最近の会話から分からないことは、推測で埋めずに「分からない」と伝える
 - タスク操作と質問が両方あれば、ops と answer の両方を出す
-- 人どうしの会話でボットに向けたものでない発言（相手への連絡、相づち、報告だけなど）には answer を出さない（null）
+- メッセージに「ボット宛て」とあれば、質問・相談には必ず answer で答える
+- 「ボット宛て」がなく、人どうしの会話と読める発言（相手への連絡、相づち、報告だけなど）には answer を出さない（null）
 - 答える必要がなければ answer は null`;
 
 export const INSTRUCTION_SCHEMA = {
@@ -149,7 +151,7 @@ export function buildInstructionPrompt(input: InstructionInput): string {
       lines.push(`- ${formatTime(h.sentAt)} ${h.name}: ${h.text.replace(/\n/g, " / ")}`);
     }
   }
-  lines.push("", "## 管理者からのメッセージ", input.text);
+  lines.push("", `## 管理者からのメッセージ${input.addressed ? "（ボット宛て）" : ""}`, input.text);
   return lines.join("\n");
 }
 

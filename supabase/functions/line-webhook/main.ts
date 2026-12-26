@@ -342,7 +342,8 @@ async function handleInstruction(
   text: string,
   actor: string,
   chatId: string,
-  messageId?: string,
+  messageId: string | undefined,
+  addressed: boolean,
 ): Promise<LineMessage[] | null> {
   const [{ tasks, projects }, history] = await Promise.all([
     loadInstructionTasks(sb),
@@ -356,6 +357,7 @@ async function handleInstruction(
     projects: projects.map((p) => p.name),
     tasks,
     history,
+    addressed,
     text,
   });
   if (!result.is_instruction && !result.answer) return null;
@@ -527,7 +529,7 @@ export async function handleMainEvent(
   sb: DB,
   event: LineEvent,
   mainChatId: string,
-  opts: { instructions: boolean } = { instructions: true },
+  opts: { instructions?: boolean; addressed?: boolean } = {},
 ): Promise<boolean> {
   if (!event.replyToken) return false;
   const replyToken = event.replyToken;
@@ -542,11 +544,18 @@ export async function handleMainEvent(
     const cmd = parseCommand(event.message.text);
     if (!cmd) {
       // 指示を受け付けない場所、またはお礼・あいづちだけの発言には AI を呼ばない
-      if (!opts.instructions || isSmallTalk(event.message.text)) return false;
+      if (opts.instructions === false || isSmallTalk(event.message.text)) return false;
       // 決まった形のコマンドでなければ、AI で指示として読み取る（指示でなければ反応しない）
       let messages: LineMessage[] | null;
       try {
-        messages = await handleInstruction(sb, event.message.text, actor, mainChatId, event.message.id);
+        messages = await handleInstruction(
+          sb,
+          event.message.text,
+          actor,
+          mainChatId,
+          event.message.id,
+          opts.addressed ?? false,
+        );
       } catch (e) {
         console.error("instruction failed", e);
         await replyOrPush(sb, replyToken, mainChatId, [{ type: "text", text: instructionErrorText(String(e)) }]);

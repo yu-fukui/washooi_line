@@ -96,3 +96,9 @@ Deno.test("buildInstructionPrompt: 最近の会話を古い順に含める", () 
   assert(prompt.indexOf("小西:") < prompt.indexOf("ボット:"));
   assert(prompt.endsWith("さっきの件、タスクにしておいて"));
 });
+
+Deno.test("buildInstructionPrompt: ボット宛ての発言だけに「ボット宛て」を付ける", () => {
+  const base = { today: "2026-12-26", projects: [], tasks: [], text: "今週の締切は？" };
+  assert(buildInstructionPrompt({ ...base, addressed: true }).includes("## 管理者からのメッセージ（ボット宛て）"));
+  assert(!buildInstructionPrompt(base).includes("ボット宛て"));
+});

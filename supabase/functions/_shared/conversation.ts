@@ -37,6 +37,12 @@ export async function logUserMessage(
   if (error) console.warn("conversation log failed", error.message);
 }
 
+/** 送信取り消しされた発言を記録から消す */
+export async function deleteLoggedMessage(sb: DB, lineMessageId: string) {
+  const { error } = await sb.from("conversation_log").delete().eq("line_message_id", lineMessageId);
+  if (error) console.warn("conversation log delete failed", error.message);
+}
+
 /** ボットが送った返事を記録する */
 export async function logBotMessages(sb: DB, chatId: string, messages: LineMessage[]) {
   const text = messages.map((m) => (m.type === "text" ? m.text : m.altText ?? "")).filter(Boolean).join("\n");
