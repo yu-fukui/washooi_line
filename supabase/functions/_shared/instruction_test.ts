@@ -124,3 +124,9 @@ Deno.test("parseInstruction: 案件をなくす・戻すを読み取る", () => 
     "小西",
   ]]);
 });
+
+Deno.test("parseInstruction: ボタンの候補は空や文字以外を除いて4つまで", () => {
+  const base = { is_instruction: false, ops: [], note: null, answer: "3件です" };
+  assertEquals(parseInstruction({ ...base, choices: ["a", " ", 1, "b", "c", "d", "e"] }).choices, ["a", "b", "c", "d"]);
+  assertEquals(parseInstruction(base).choices, []);
+});

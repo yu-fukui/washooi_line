@@ -50,6 +50,7 @@ export interface Instruction {
   ops: InstructionOp[];
   note: string | null;
   answer: string | null; // ボットへの質問・相談への答え（AIチャットのような普通の返事）
+  choices: string[]; // 返事の下にボタンで出す、管理者が次に送りそうな一言
 }
 
 const ACTIONS: InstructionAction[] = [
@@ -107,12 +108,26 @@ export const INSTRUCTION_SYSTEM_PROMPT =
 - タスク操作と質問が両方あれば、ops と answer の両方を出す
 - メッセージに「ボット宛て」とあれば、質問・相談には必ず answer で答える
 - 「ボット宛て」がなく、人どうしの会話と読める発言（相手への連絡、相づち、報告だけなど）には answer を出さない（null）
-- 答える必要がなければ answer は null`;
+- 答える必要がなければ answer は null
+
+## 返事の下のボタン（choices）
+- ボットの返事の下には、選択肢のボタンが必ず自動で出る（「タスク一覧」「案件を選ぶ」「使い方」と、行った操作の取り消し・期限・担当など）
+- choices には、それに加えて出すボタンとして、管理者が次に送りそうな一言を0〜4個入れる。押すと、その文がそのまま管理者の発言として送られる
+- note や answer で聞き返すときは、答えの候補を choices に入れる。例:「どの案件に追加しますか？」→「ミーシェ様に撮影準備を追加」「エースに撮影準備を追加」
+- 質問に答えたときは、答えの内容から続けて頼めることを入れる。例:「春翔のタスクだけ見せて」「#114の期限を1/9にして」
+- 1つ20文字以内で、それだけ読んで意味が通る文にする。「はい」「1」「2つ目」のような文や、下の「ボットにできること」にない操作は入れない
+- 操作が済んで聞くこともないときは空の配列にする
+
+## ボットにできること
+- できること: 上の操作（action）、タスク一覧と最近の会話を踏まえた質問・相談への答え、文章の下書き、返事の下に選択肢のボタンを出すこと
+- できないこと: ほかの人やほかのグループへの送信、決まった時刻の新しいお知らせや予約送信、カレンダーやファイルの操作、インターネットの検索、このボット自身の作りや設定の変更
+- できないことを頼まれたら、できるふりや「今後そうします」という約束をせず、この会話からはできないと答え、代わりにできることを1つ伝える
+- ボタンについて「表示できない」と答えない。「番号を返信すれば操作します」のような、ここにないやり方を案内しない（数字だけの発言はタスクの番号として読まれる）`;
 
 export const INSTRUCTION_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["is_instruction", "ops", "note", "answer"],
+  required: ["is_instruction", "ops", "note", "answer", "choices"],
   properties: {
     is_instruction: { type: "boolean" },
     ops: {
@@ -133,8 +148,11 @@ export const INSTRUCTION_SCHEMA = {
     },
     note: { type: ["string", "null"] },
     answer: { type: ["string", "null"] },
+    choices: { type: "array", items: { type: "string" } },
   },
 } as const;
+
+const MAX_CHOICES = 4;
 
 const STATUS_LABEL: Record<InstructionTask["status"], string> = {
   candidate: "[候補] ",
@@ -195,6 +213,8 @@ export function parseInstruction(raw: unknown): Instruction {
     ops,
     note: str(r?.note),
     answer: str(r?.answer),
+    choices: (Array.isArray(r?.choices) ? r.choices : []).map(str).filter((c: string | null) => c !== null)
+      .slice(0, MAX_CHOICES),
   };
 }
 
